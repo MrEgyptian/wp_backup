@@ -49,20 +49,28 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		}
 
 		/**
+		 * Required capability for viewing or exporting database backups.
+		 * On Multisite, only Network Super Admins can dump shared/network tables.
+		 */
+		private function get_required_capability(): string {
+			return is_multisite() ? 'manage_network' : 'manage_options';
+		}
+
+		/**
 		 * Register submenu page under Tools.
 		 */
 		public function register_menu(): void {
 			add_management_page(
 				__( 'Database Backup', 'wp-backup' ),
 				__( 'DB Backup', 'wp-backup' ),
-				'manage_options',
+				$this->get_required_capability(),
 				'simple-db-backup',
 				array( $this, 'render_admin_page' )
 			);
 		}
 
 		/**
-		 * Fetch all base tables in the current WordPress database.
+		 * Fetch base tables belonging to this WordPress installation.
 		 *
 		 * @return string[]
 		 */
@@ -74,19 +82,25 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 				return array();
 			}
 
-			return array_map(
-				static function ( $row ) {
-					return (string) $row[0];
-				},
-				$results
-			);
+			$prefix = is_multisite() ? (string) $wpdb->base_prefix : (string) $wpdb->prefix;
+			$tables = array();
+
+			foreach ( $results as $row ) {
+				$table = (string) $row[0];
+				if ( '' !== $prefix && 0 !== strpos( $table, $prefix ) ) {
+					continue;
+				}
+				$tables[] = $table;
+			}
+
+			return $tables;
 		}
 
 		/**
 		 * Render the admin interface.
 		 */
 		public function render_admin_page(): void {
-			if ( ! current_user_can( 'manage_options' ) ) {
+			if ( ! current_user_can( $this->get_required_capability() ) ) {
 				wp_die(
 					esc_html__( 'You do not have sufficient permissions to access this page.', 'wp-backup' ),
 					'',
@@ -101,6 +115,12 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 			<div class="wrap">
 				<h1><?php esc_html_e( 'WP Backup', 'wp-backup' ); ?></h1>
 				<p><?php esc_html_e( 'Select the tables you want to export and download a backup directly to your computer.', 'wp-backup' ); ?></p>
+
+				<?php if ( ! is_ssl() ) : ?>
+					<div class="notice notice-warning">
+						<p><?php esc_html_e( 'Warning: You are not connected over HTTPS. Database backups contain sensitive data and should only be downloaded over an encrypted connection.', 'wp-backup' ); ?></p>
+					</div>
+				<?php endif; ?>
 
 				<form method="post" action="<?php echo esc_url( $action_url ); ?>">
 					<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
@@ -165,7 +185,15 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		public function handle_export(): void {
 			global $wpdb;
 
-			if ( ! current_user_can( 'manage_options' ) ) {
+			if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || 'POST' !== strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) ) {
+				wp_die(
+					esc_html__( 'Method not allowed.', 'wp-backup' ),
+					'',
+					array( 'response' => 405 )
+				);
+			}
+
+			if ( ! current_user_can( $this->get_required_capability() ) ) {
 				wp_die(
 					esc_html__( 'Unauthorized request.', 'wp-backup' ),
 					'',
@@ -399,13 +427,17 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		private function stream_sql_dump( array $tables, callable $write ): void {
 			global $wpdb;
 
-			$charset = ! empty( $wpdb->charset ) && preg_match( '/^[a-z0-9_]+$/i', $wpdb->charset )
-				? $wpdb->charset
+			$client_charset = $wpdb->get_var( 'SELECT @@character_set_client' );
+			$raw_charset    = ! empty( $client_charset ) ? (string) $client_charset : (string) $wpdb->charset;
+			$charset        = '' !== $raw_charset && preg_match( '/^[a-z0-9_]+$/i', $raw_charset )
+				? $raw_charset
 				: 'utf8mb4';
+
+			$safe_db_name = str_replace( array( "\r", "\n" ), ' ', (string) DB_NAME );
 
 			$header  = "-- WP Backup Database Dump\n";
 			$header .= '-- Generated: ' . gmdate( 'Y-m-d H:i:s' ) . " UTC\n";
-			$header .= '-- Database: ' . DB_NAME . "\n\n";
+			$header .= '-- Database: ' . $safe_db_name . "\n\n";
 			$header .= "SET NAMES {$charset};\n";
 			$header .= "SET time_zone = \"+00:00\";\n";
 			$header .= "SET @OLD_FOREIGN_KEY_CHECKS = @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0;\n";

@@ -15,4 +15,4 @@ Export selected or all WordPress database tables as an `.sql` or Gzipped `.sql.g
 
 ## Notes
 
-The plugin entry point is `wp-backup.php`. The admin page is registered through `add_management_page()` under the `admin_menu` hook and exports through `admin_post_sdb_export_database`, both restricted to users with the `manage_options` capability and protected by a WordPress nonce.
+The plugin entry point is `wp-backup.php`. The admin page is registered through `add_management_page()` under the `admin_menu` hook and exports via `POST` to `admin_post_sdb_export_database`. Access is restricted to `manage_options` on single-site installs (`manage_network` on Multisite), protected by a WordPress nonce, and scoped to tables matching the WordPress table prefix.
