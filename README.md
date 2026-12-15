@@ -2,6 +2,10 @@
 
 Export selected or all WordPress database tables as an `.sql` or Gzipped `.sql.gz` file, and restore `.sql` / `.sql.gz` backups from **Tools → DB Backup**.
 
+## Screenshot
+
+![WP Backup Admin Interface](assets/screenshot-1.png)
+
 ## Requirements
 
 - WordPress 6.0 or higher
