@@ -22,12 +22,16 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 
 		private const ACTION           = 'sdb_export_database';
 		private const NONCE_NAME       = 'sdb_backup_nonce';
+		private const RESTORE_ACTION   = 'sdb_restore_database';
+		private const RESTORE_NONCE    = 'sdb_restore_nonce';
+		private const RESTORE_TRANSIENT_PREFIX = 'sdb_restore_notice_';
 		private const CHUNK_SIZE       = 500;
 		private const MAX_INSERT_BYTES = 524288; // 512 KiB per INSERT statement.
 
 		public function __construct() {
 			add_action( 'admin_menu', array( $this, 'register_menu' ) );
 			add_action( 'admin_post_' . self::ACTION, array( $this, 'handle_export' ) );
+			add_action( 'admin_post_' . self::RESTORE_ACTION, array( $this, 'handle_restore' ) );
 		}
 
 		/**
@@ -110,18 +114,45 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 
 			$tables       = $this->get_database_tables();
 			$gzip_enabled = $this->is_gzip_supported();
+			$gunzip_ready = function_exists( 'gzopen' );
 			$action_url   = admin_url( 'admin-post.php' );
+			$notice_key   = self::RESTORE_TRANSIENT_PREFIX . get_current_user_id();
+			$notice       = get_transient( $notice_key );
+			if ( is_array( $notice ) ) {
+				delete_transient( $notice_key );
+			} else {
+				$notice = null;
+			}
 			?>
 			<div class="wrap">
 				<h1><?php esc_html_e( 'WP Backup', 'wp-backup' ); ?></h1>
-				<p><?php esc_html_e( 'Select the tables you want to export and download a backup directly to your computer.', 'wp-backup' ); ?></p>
+				<p><?php esc_html_e( 'Export selected or all WordPress database tables, or restore a previously exported SQL backup.', 'wp-backup' ); ?></p>
 
-				<?php if ( ! is_ssl() ) : ?>
-					<div class="notice notice-warning">
-						<p><?php esc_html_e( 'Warning: You are not connected over HTTPS. Database backups contain sensitive data and should only be downloaded over an encrypted connection.', 'wp-backup' ); ?></p>
+				<?php if ( null !== $notice && ! empty( $notice['message'] ) ) : ?>
+					<div class="notice <?php echo 'success' === ( $notice['type'] ?? '' ) ? 'notice-success' : 'notice-error'; ?> is-dismissible">
+						<p><?php echo esc_html( (string) $notice['message'] ); ?></p>
+					</div>
+				<?php elseif ( isset( $_GET['sdb_restored'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
+					<div class="notice notice-success is-dismissible">
+						<p>
+							<?php
+							printf(
+								/* translators: %d: number of SQL statements executed */
+								esc_html__( 'Database restored successfully (%d statements executed).', 'wp-backup' ),
+								absint( $_GET['sdb_restored'] ) // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+							);
+							?>
+						</p>
 					</div>
 				<?php endif; ?>
 
+				<?php if ( ! is_ssl() ) : ?>
+					<div class="notice notice-warning">
+						<p><?php esc_html_e( 'Warning: You are not connected over HTTPS. Database backups contain sensitive data and should only be downloaded or uploaded over an encrypted connection.', 'wp-backup' ); ?></p>
+					</div>
+				<?php endif; ?>
+
+				<h2><?php esc_html_e( 'Export Backup', 'wp-backup' ); ?></h2>
 				<form method="post" action="<?php echo esc_url( $action_url ); ?>">
 					<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
 					<?php wp_nonce_field( self::ACTION, self::NONCE_NAME ); ?>
@@ -163,6 +194,46 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 
 					<?php submit_button( __( 'Download Database Backup', 'wp-backup' ) ); ?>
 				</form>
+
+				<hr />
+
+				<h2><?php esc_html_e( 'Restore Backup', 'wp-backup' ); ?></h2>
+				<p><?php esc_html_e( 'Upload an .sql or .sql.gz backup file to restore tables into this WordPress database. Existing tables included in the backup will be dropped and replaced.', 'wp-backup' ); ?></p>
+
+				<form method="post" action="<?php echo esc_url( $action_url ); ?>" enctype="multipart/form-data" id="sdb-restore-form">
+					<input type="hidden" name="action" value="<?php echo esc_attr( self::RESTORE_ACTION ); ?>" />
+					<?php wp_nonce_field( self::RESTORE_ACTION, self::RESTORE_NONCE ); ?>
+
+					<table class="form-table" role="presentation">
+						<tr>
+							<th scope="row"><label for="sdb-backup-file"><?php esc_html_e( 'Backup File', 'wp-backup' ); ?></label></th>
+							<td>
+								<input type="file" id="sdb-backup-file" name="sdb_backup_file" accept="<?php echo esc_attr( $gunzip_ready ? '.sql,.gz,.sql.gz' : '.sql' ); ?>" required="required" />
+								<p class="description">
+									<?php
+									printf(
+										/* translators: %s: formatted maximum upload size */
+										esc_html__( 'Accepted formats: %1$s. Maximum upload size: %2$s.', 'wp-backup' ),
+										$gunzip_ready ? '.sql, .sql.gz' : '.sql',
+										esc_html( size_format( wp_max_upload_size() ) )
+									);
+									?>
+								</p>
+							</td>
+						</tr>
+						<tr>
+							<th scope="row"><?php esc_html_e( 'Confirmation', 'wp-backup' ); ?></th>
+							<td>
+								<label>
+									<input type="checkbox" name="sdb_confirm_restore" value="1" required="required" />
+									<?php esc_html_e( 'I understand this will overwrite existing database tables and cannot be undone.', 'wp-backup' ); ?>
+								</label>
+							</td>
+						</tr>
+					</table>
+
+					<?php submit_button( __( 'Restore Database Backup', 'wp-backup' ), 'secondary', 'sdb_restore_submit' ); ?>
+				</form>
 			</div>
 
 			<script>
@@ -174,17 +245,20 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 					document.getElementById('sdb-deselect-all').addEventListener('click', function () {
 						checkboxes.forEach(function (cb) { cb.checked = false; });
 					});
+					document.getElementById('sdb-restore-form').addEventListener('submit', function (event) {
+						if (!window.confirm('<?php echo esc_js( __( 'Are you sure you want to restore this backup? Matching database tables will be overwritten.', 'wp-backup' ) ); ?>')) {
+							event.preventDefault();
+						}
+					});
 				})();
 			</script>
 			<?php
 		}
 
 		/**
-		 * Handle form submission and stream the SQL dump to the browser.
+		 * Verify POST method, capability, and nonce for admin-post handlers.
 		 */
-		public function handle_export(): void {
-			global $wpdb;
-
+		private function verify_post_request( string $action, string $nonce_name ): void {
 			if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || 'POST' !== strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) ) {
 				wp_die(
 					esc_html__( 'Method not allowed.', 'wp-backup' ),
@@ -201,7 +275,16 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 				);
 			}
 
-			check_admin_referer( self::ACTION, self::NONCE_NAME );
+			check_admin_referer( $action, $nonce_name );
+		}
+
+		/**
+		 * Handle form submission and stream the SQL dump to the browser.
+		 */
+		public function handle_export(): void {
+			global $wpdb;
+
+			$this->verify_post_request( self::ACTION, self::NONCE_NAME );
 
 			$valid_tables = $this->get_database_tables();
 			$raw_tables   = isset( $_POST['sdb_tables'] ) && is_array( $_POST['sdb_tables'] )
@@ -288,6 +371,485 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 
 			fclose( $stream );
 			exit;
+		}
+
+		/**
+		 * Redirect back to the plugin admin page with a restore status notice.
+		 */
+		private function redirect_with_restore_notice( string $type, string $message, ?int $executed_count = null ): void {
+			set_transient(
+				self::RESTORE_TRANSIENT_PREFIX . get_current_user_id(),
+				array(
+					'type'    => $type,
+					'message' => $message,
+				),
+				60
+			);
+
+			$redirect_url = admin_url( 'tools.php?page=simple-db-backup' );
+			if ( 'success' === $type && null !== $executed_count ) {
+				$redirect_url = add_query_arg( 'sdb_restored', $executed_count, $redirect_url );
+			}
+
+			wp_safe_redirect( $redirect_url );
+			exit;
+		}
+
+		/**
+		 * Handle backup upload and restore database tables from .sql or .sql.gz.
+		 */
+		public function handle_restore(): void {
+			$this->verify_post_request( self::RESTORE_ACTION, self::RESTORE_NONCE );
+
+			if ( empty( $_POST['sdb_confirm_restore'] ) ) {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'Please check the confirmation box before restoring the database.', 'wp-backup' )
+				);
+			}
+
+			if ( ! isset( $_FILES['sdb_backup_file'] ) || ! is_array( $_FILES['sdb_backup_file'] ) ) {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'No backup file was uploaded.', 'wp-backup' )
+				);
+			}
+
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+			$file       = $_FILES['sdb_backup_file'];
+			$error_code = isset( $file['error'] ) ? (int) $file['error'] : UPLOAD_ERR_NO_FILE;
+			if ( UPLOAD_ERR_OK !== $error_code ) {
+				$upload_errors = array(
+					UPLOAD_ERR_INI_SIZE   => __( 'The uploaded file exceeds the server upload_max_filesize limit.', 'wp-backup' ),
+					UPLOAD_ERR_FORM_SIZE  => __( 'The uploaded file exceeds the form MAX_FILE_SIZE limit.', 'wp-backup' ),
+					UPLOAD_ERR_PARTIAL    => __( 'The uploaded file was only partially uploaded.', 'wp-backup' ),
+					UPLOAD_ERR_NO_FILE    => __( 'Please select a backup file to upload.', 'wp-backup' ),
+					UPLOAD_ERR_NO_TMP_DIR => __( 'Missing a temporary folder on the server.', 'wp-backup' ),
+					UPLOAD_ERR_CANT_WRITE => __( 'Failed to write uploaded file to disk.', 'wp-backup' ),
+					UPLOAD_ERR_EXTENSION  => __( 'A PHP extension stopped the file upload.', 'wp-backup' ),
+				);
+				$message = $upload_errors[ $error_code ] ?? __( 'File upload failed.', 'wp-backup' );
+				$this->redirect_with_restore_notice( 'error', $message );
+			}
+
+			$tmp_path      = isset( $file['tmp_name'] ) ? (string) $file['tmp_name'] : '';
+			$original_name = isset( $file['name'] ) ? sanitize_file_name( (string) $file['name'] ) : '';
+
+			if ( '' === $tmp_path || ! is_uploaded_file( $tmp_path ) || 0 === (int) filesize( $tmp_path ) ) {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'The uploaded backup file is invalid or empty.', 'wp-backup' )
+				);
+			}
+
+			$lower_name = strtolower( $original_name );
+			if ( '.sql.gz' === substr( $lower_name, -7 ) ) {
+				$is_gzip = true;
+			} elseif ( '.sql' === substr( $lower_name, -4 ) ) {
+				$is_gzip = false;
+			} else {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'Unsupported file type. Please upload an .sql or .sql.gz file.', 'wp-backup' )
+				);
+				return;
+			}
+
+			$probe = fopen( $tmp_path, 'rb' );
+			$magic = false !== $probe ? fread( $probe, 2 ) : '';
+			if ( false !== $probe ) {
+				fclose( $probe );
+			}
+			$has_gzip_magic = ( "\x1f\x8b" === $magic );
+
+			if ( $is_gzip && ! $has_gzip_magic ) {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'The uploaded .sql.gz file is not a valid Gzip archive.', 'wp-backup' )
+				);
+			}
+			if ( ! $is_gzip && $has_gzip_magic ) {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'The uploaded .sql file appears to be Gzip-compressed. Rename it to .sql.gz and try again.', 'wp-backup' )
+				);
+			}
+			if ( $is_gzip && ! function_exists( 'gzopen' ) ) {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'Gzip restore is unavailable because the PHP zlib extension is not enabled.', 'wp-backup' )
+				);
+			}
+
+			if ( function_exists( 'set_time_limit' ) ) {
+				@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			}
+
+			$handle = $is_gzip ? gzopen( $tmp_path, 'rb' ) : fopen( $tmp_path, 'rb' );
+			if ( false === $handle ) {
+				$this->redirect_with_restore_notice(
+					'error',
+					__( 'Failed to open the uploaded backup file.', 'wp-backup' )
+				);
+			}
+
+			$result = $this->restore_sql_stream( $handle, $is_gzip );
+
+			if ( $is_gzip ) {
+				gzclose( $handle );
+			} else {
+				fclose( $handle );
+			}
+
+			if ( function_exists( 'wp_cache_flush' ) ) {
+				wp_cache_flush();
+			}
+
+			if ( $result['ok'] ) {
+				$this->redirect_with_restore_notice(
+					'success',
+					sprintf(
+						/* translators: %d: number of SQL statements executed */
+						__( 'Database restored successfully (%d SQL statements executed).', 'wp-backup' ),
+						$result['count']
+					),
+					$result['count']
+				);
+			}
+
+			$this->redirect_with_restore_notice( 'error', $result['error'] );
+		}
+
+		/**
+		 * Read a complete line from a plain or gzipped stream.
+		 *
+		 * @param resource $handle  Open file or gz pointer.
+		 * @param bool     $is_gzip Whether the stream is gzip-compressed.
+		 */
+		private function read_sql_line( $handle, bool $is_gzip ): ?string {
+			$line = '';
+			while ( true ) {
+				$chunk = $is_gzip ? gzgets( $handle, 65536 ) : fgets( $handle, 65536 );
+				if ( false === $chunk ) {
+					return '' === $line ? null : $line;
+				}
+				$line .= $chunk;
+				if ( "\n" === substr( $chunk, -1 ) ) {
+					return $line;
+				}
+			}
+		}
+
+		/**
+		 * Validate that a parsed SQL statement is safe to execute during restore
+		 * and targets only tables belonging to this WordPress prefix.
+		 *
+		 * @return string|null Error message if disallowed, null if allowed.
+		 */
+		private function validate_restore_statement( string $sql ): ?string {
+			global $wpdb;
+
+			$check_sql = trim( $sql );
+			// Unwrap MySQL conditional comments (e.g., /*!40101 SET NAMES utf8mb4 */).
+			if ( preg_match( '/^\/\*!\d*\s*(.*?)\s*\*\/$/s', $check_sql, $matches ) ) {
+				$check_sql = trim( $matches[1] );
+			}
+
+			if ( '' === $check_sql ) {
+				return null;
+			}
+
+			if ( preg_match( '/^SET\b/i', $check_sql ) ) {
+				if ( preg_match( '/^SET\s+(?:GLOBAL|PERSIST|PERSIST_ONLY|PASSWORD|@@GLOBAL\.|@@PERSIST\.)\b/i', $check_sql ) ) {
+					return __( 'Disallowed SET statement in backup file.', 'wp-backup' );
+				}
+				return null;
+			}
+
+			if ( preg_match( '/^UNLOCK\s+TABLES\s*$/i', $check_sql ) ) {
+				return null;
+			}
+
+			$table_patterns = array(
+				'/^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?/i',
+				'/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/i',
+				'/^INSERT\s+(?:IGNORE\s+)?INTO\s+/i',
+				'/^REPLACE\s+(?:INTO\s+)?/i',
+				'/^TRUNCATE\s+(?:TABLE\s+)?/i',
+				'/^LOCK\s+TABLES\s+/i',
+			);
+
+			$matched_rest = null;
+			foreach ( $table_patterns as $pattern ) {
+				if ( preg_match( $pattern, $check_sql, $m, PREG_OFFSET_CAPTURE ) ) {
+					$matched_rest = substr( $check_sql, strlen( $m[0][0] ) );
+					break;
+				}
+			}
+
+			if ( null === $matched_rest ) {
+				return __( 'Unsupported or disallowed SQL statement in backup file.', 'wp-backup' );
+			}
+
+			// Extract single-part table identifier (disallow db.table cross-database qualifiers).
+			if ( preg_match( '/^`((?:[^`]|``)+)`(.*)$/s', $matched_rest, $id_match ) ) {
+				$table_name = str_replace( '``', '`', $id_match[1] );
+				$after      = ltrim( $id_match[2] );
+			} elseif ( preg_match( '/^([a-zA-Z0-9_$]+)(.*)$/s', $matched_rest, $id_match ) ) {
+				$table_name = $id_match[1];
+				$after      = ltrim( $id_match[2] );
+			} else {
+				return __( 'Could not parse target table name in SQL statement.', 'wp-backup' );
+			}
+
+			if ( isset( $after[0] ) && '.' === $after[0] ) {
+				return __( 'Cross-database table qualifiers are not allowed during restore.', 'wp-backup' );
+			}
+
+			$prefix = is_multisite() ? (string) $wpdb->base_prefix : (string) $wpdb->prefix;
+			if ( '' !== $prefix && 0 !== strpos( $table_name, $prefix ) ) {
+				return sprintf(
+					/* translators: 1: table name, 2: expected WordPress table prefix */
+					__( 'Refused to modify table "%1$s" because it does not match the WordPress table prefix "%2$s".', 'wp-backup' ),
+					$table_name,
+					$prefix
+				);
+			}
+
+			return null;
+		}
+
+		/**
+		 * Stream, parse, validate, and execute SQL statements from an uploaded backup.
+		 *
+		 * @param resource $handle  Open file or gz pointer.
+		 * @param bool     $is_gzip Whether the stream is gzip-compressed.
+		 * @return array{ok: bool, count: int, error: string}
+		 */
+		private function restore_sql_stream( $handle, bool $is_gzip ): array {
+			global $wpdb;
+
+			$was_showing = $wpdb->hide_errors();
+			$executed    = 0;
+			$statement   = '';
+			$state       = 'normal';
+			$escaped     = false;
+			$first_line  = true;
+
+			$execute_statement = function ( string $sql ) use ( $wpdb, &$executed ): ?string {
+				$trimmed = trim( $sql );
+				if ( '' === $trimmed ) {
+					return null;
+				}
+
+				$validation_error = $this->validate_restore_statement( $trimmed );
+				if ( null !== $validation_error ) {
+					return $validation_error;
+				}
+
+				$wpdb->last_error = '';
+				$result           = $wpdb->query( $trimmed ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+				$last_error       = $wpdb->last_error;
+				$wpdb->flush();
+
+				if ( false === $result || '' !== $last_error ) {
+					return sprintf(
+						/* translators: 1: statement index, 2: database error */
+						__( 'SQL error at statement #%1$d: %2$s', 'wp-backup' ),
+						$executed + 1,
+						'' !== $last_error ? $last_error : __( 'Query failed.', 'wp-backup' )
+					);
+				}
+
+				$executed++;
+				return null;
+			};
+
+			try {
+				while ( null !== ( $line = $this->read_sql_line( $handle, $is_gzip ) ) ) {
+					if ( $first_line ) {
+						$first_line = false;
+						if ( "\xEF\xBB\xBF" === substr( $line, 0, 3 ) ) {
+							$line = substr( $line, 3 );
+						}
+					}
+
+					$len = strlen( $line );
+					$pos = 0;
+
+					while ( $pos < $len ) {
+						if ( 'normal' === $state ) {
+							if ( '' === $statement ) {
+								$ws = strspn( $line, " \t\r\n", $pos );
+								$pos += $ws;
+								if ( $pos >= $len ) {
+									break;
+								}
+							}
+
+							$span = strcspn( $line, "'\"`-#/;", $pos );
+							if ( $span > 0 ) {
+								$statement .= substr( $line, $pos, $span );
+								$pos       += $span;
+							}
+							if ( $pos >= $len ) {
+								break;
+							}
+
+							$ch = $line[ $pos ];
+							if ( "'" === $ch ) {
+								$statement .= "'";
+								$state      = 'single_quote';
+								$escaped    = false;
+								$pos++;
+							} elseif ( '"' === $ch ) {
+								$statement .= '"';
+								$state      = 'double_quote';
+								$escaped    = false;
+								$pos++;
+							} elseif ( '`' === $ch ) {
+								$statement .= '`';
+								$state      = 'backtick';
+								$pos++;
+							} elseif ( '#' === $ch ) {
+								if ( '' !== $statement ) {
+									$statement .= "\n";
+								}
+								break;
+							} elseif ( '-' === $ch ) {
+								if ( $pos + 1 < $len && '-' === $line[ $pos + 1 ] && ( $pos + 2 >= $len || false !== strpos( " \t\r\n", $line[ $pos + 2 ] ) ) ) {
+									if ( '' !== $statement ) {
+										$statement .= "\n";
+									}
+									break;
+								}
+								$statement .= '-';
+								$pos++;
+							} elseif ( '/' === $ch ) {
+								if ( $pos + 1 < $len && '*' === $line[ $pos + 1 ] ) {
+									if ( $pos + 2 < $len && '!' === $line[ $pos + 2 ] ) {
+										$statement .= '/*!';
+										$state      = 'conditional_comment';
+										$pos       += 3;
+									} else {
+										if ( '' !== $statement ) {
+											$statement .= ' ';
+										}
+										$state = 'block_comment';
+										$pos  += 2;
+									}
+								} else {
+									$statement .= '/';
+									$pos++;
+								}
+							} elseif ( ';' === $ch ) {
+								$err       = $execute_statement( $statement );
+								$statement = '';
+								$pos++;
+								if ( null !== $err ) {
+									return array(
+										'ok'    => false,
+										'count' => $executed,
+										'error' => $err,
+									);
+								}
+							}
+						} elseif ( 'single_quote' === $state || 'double_quote' === $state ) {
+							$quote = ( 'single_quote' === $state ) ? "'" : '"';
+							if ( $escaped ) {
+								$statement .= $line[ $pos ];
+								$escaped    = false;
+								$pos++;
+								continue;
+							}
+
+							$span = strcspn( $line, $quote . '\\', $pos );
+							if ( $span > 0 ) {
+								$statement .= substr( $line, $pos, $span );
+								$pos       += $span;
+							}
+							if ( $pos >= $len ) {
+								break;
+							}
+
+							if ( '\\' === $line[ $pos ] ) {
+								$statement .= '\\';
+								$escaped    = true;
+								$pos++;
+							} else {
+								$statement .= $quote;
+								$state      = 'normal';
+								$pos++;
+							}
+						} elseif ( 'backtick' === $state ) {
+							$span = strcspn( $line, '`', $pos );
+							if ( $span > 0 ) {
+								$statement .= substr( $line, $pos, $span );
+								$pos       += $span;
+							}
+							if ( $pos >= $len ) {
+								break;
+							}
+
+							$statement .= '`';
+							$state      = 'normal';
+							$pos++;
+						} elseif ( 'block_comment' === $state ) {
+							$end = strpos( $line, '*/', $pos );
+							if ( false === $end ) {
+								break;
+							}
+							$state = 'normal';
+							$pos   = $end + 2;
+						} elseif ( 'conditional_comment' === $state ) {
+							$end = strpos( $line, '*/', $pos );
+							if ( false === $end ) {
+								$statement .= substr( $line, $pos );
+								break;
+							}
+							$statement .= substr( $line, $pos, ( $end + 2 ) - $pos );
+							$state      = 'normal';
+							$pos        = $end + 2;
+						}
+					}
+				}
+
+				if ( 'normal' !== $state ) {
+					return array(
+						'ok'    => false,
+						'count' => $executed,
+						'error' => __( 'Unexpected end of SQL file (unterminated string or comment).', 'wp-backup' ),
+					);
+				}
+
+				if ( '' !== trim( $statement ) ) {
+					$err = $execute_statement( $statement );
+					if ( null !== $err ) {
+						return array(
+							'ok'    => false,
+							'count' => $executed,
+							'error' => $err,
+						);
+					}
+				}
+
+				if ( 0 === $executed ) {
+					return array(
+						'ok'    => false,
+						'count' => 0,
+						'error' => __( 'The uploaded file did not contain any SQL statements.', 'wp-backup' ),
+					);
+				}
+
+				return array(
+					'ok'    => true,
+					'count' => $executed,
+					'error' => '',
+				);
+			} finally {
+				$wpdb->query( 'SET FOREIGN_KEY_CHECKS = 1' );
+				$wpdb->show_errors( $was_showing );
+			}
 		}
 
 		/**
