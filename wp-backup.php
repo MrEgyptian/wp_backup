@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WP Backup
  * Description: Export selected or all WordPress database tables as an SQL or Gzipped SQL file.
- * Version: 1.2.0
+ * Version: 1.3.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Author: MrEgyptian
@@ -20,16 +20,21 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 
 	class Simple_DB_Backup_Plugin {
 
-		private const ACTION           = 'sdb_export_database';
-		private const NONCE_NAME       = 'sdb_backup_nonce';
-		private const RESTORE_ACTION   = 'sdb_restore_database';
-		private const RESTORE_NONCE    = 'sdb_restore_nonce';
+		private const VERSION                  = '1.2.0';
+		private const ACTION                   = 'sdb_export_database';
+		private const NONCE_NAME               = 'sdb_backup_nonce';
+		private const RESTORE_ACTION           = 'sdb_restore_database';
+		private const RESTORE_NONCE            = 'sdb_restore_nonce';
 		private const RESTORE_TRANSIENT_PREFIX = 'sdb_restore_notice_';
-		private const CHUNK_SIZE       = 500;
-		private const MAX_INSERT_BYTES = 524288; // 512 KiB per INSERT statement.
+		private const CHUNK_SIZE               = 500;
+		private const MAX_INSERT_BYTES         = 524288; // 512 KiB per INSERT statement.
+
+		/** @var string */
+		private $page_hook = '';
 
 		public function __construct() {
 			add_action( 'admin_menu', array( $this, 'register_menu' ) );
+			add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_assets' ) );
 			add_action( 'admin_post_' . self::ACTION, array( $this, 'handle_export' ) );
 			add_action( 'admin_post_' . self::RESTORE_ACTION, array( $this, 'handle_restore' ) );
 		}
@@ -64,12 +69,28 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		 * Register submenu page under Tools.
 		 */
 		public function register_menu(): void {
-			add_management_page(
+			$this->page_hook = (string) add_management_page(
 				__( 'Database Backup', 'wp-backup' ),
 				__( 'DB Backup', 'wp-backup' ),
 				$this->get_required_capability(),
 				'simple-db-backup',
 				array( $this, 'render_admin_page' )
+			);
+		}
+
+		/**
+		 * Enqueue admin stylesheet only on the plugin's Tools page.
+		 */
+		public function enqueue_assets( string $hook_suffix ): void {
+			if ( '' === $this->page_hook || $hook_suffix !== $this->page_hook ) {
+				return;
+			}
+
+			wp_enqueue_style(
+				'wp-backup-admin',
+				plugins_url( 'assets/admin.css', __FILE__ ),
+				array(),
+				self::VERSION
 			);
 		}
 
@@ -124,9 +145,11 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 				$notice = null;
 			}
 			?>
-			<div class="wrap">
-				<h1><?php esc_html_e( 'WP Backup', 'wp-backup' ); ?></h1>
-				<p><?php esc_html_e( 'Export selected or all WordPress database tables, or restore a previously exported SQL backup.', 'wp-backup' ); ?></p>
+			<div class="wrap sdb-wrap">
+				<div class="sdb-header">
+					<h1><?php esc_html_e( 'WP Backup', 'wp-backup' ); ?></h1>
+					<p class="sdb-subtitle"><?php esc_html_e( 'Export selected or all WordPress database tables, or restore a previously exported SQL backup.', 'wp-backup' ); ?></p>
+				</div>
 
 				<?php if ( null !== $notice && ! empty( $notice['message'] ) ) : ?>
 					<div class="notice <?php echo 'success' === ( $notice['type'] ?? '' ) ? 'notice-success' : 'notice-error'; ?> is-dismissible">
@@ -152,98 +175,134 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 					</div>
 				<?php endif; ?>
 
-				<h2><?php esc_html_e( 'Export Backup', 'wp-backup' ); ?></h2>
-				<form method="post" action="<?php echo esc_url( $action_url ); ?>">
-					<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
-					<?php wp_nonce_field( self::ACTION, self::NONCE_NAME ); ?>
+				<div class="sdb-grid">
+					<section class="sdb-card">
+						<div class="sdb-card-header">
+							<h2><?php esc_html_e( 'Export Backup', 'wp-backup' ); ?></h2>
+							<p><?php esc_html_e( 'Download a streamed SQL dump of your selected tables.', 'wp-backup' ); ?></p>
+						</div>
+						<div class="sdb-card-body">
+							<form method="post" action="<?php echo esc_url( $action_url ); ?>">
+								<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
+								<?php wp_nonce_field( self::ACTION, self::NONCE_NAME ); ?>
 
-					<table class="form-table" role="presentation">
-						<tr>
-							<th scope="row"><?php esc_html_e( 'Compression', 'wp-backup' ); ?></th>
-							<td>
-								<label>
-									<input type="checkbox" name="sdb_gzip" value="1" <?php checked( $gzip_enabled ); ?> <?php disabled( ! $gzip_enabled ); ?> />
-									<?php
-									if ( $gzip_enabled ) {
-										esc_html_e( 'Compress output using Gzip (.sql.gz)', 'wp-backup' );
-									} else {
-										esc_html_e( 'Gzip unavailable (PHP zlib extension is not enabled)', 'wp-backup' );
-									}
-									?>
-								</label>
-							</td>
-						</tr>
-						<tr>
-							<th scope="row"><?php esc_html_e( 'Tables to Export', 'wp-backup' ); ?></th>
-							<td>
-								<p style="margin-bottom: 8px;">
-									<button type="button" class="button button-secondary" id="sdb-select-all"><?php esc_html_e( 'Select All', 'wp-backup' ); ?></button>
-									<button type="button" class="button button-secondary" id="sdb-deselect-all"><?php esc_html_e( 'Deselect All', 'wp-backup' ); ?></button>
-								</p>
-								<fieldset style="max-height: 260px; overflow-y: auto; border: 1px solid #ccd0d4; padding: 10px; background: #fff; max-width: 480px;">
-									<?php foreach ( $tables as $table ) : ?>
-										<label style="display: block; margin-bottom: 4px;">
-											<input type="checkbox" class="sdb-table-checkbox" name="sdb_tables[]" value="<?php echo esc_attr( $table ); ?>" checked="checked" />
-											<code><?php echo esc_html( $table ); ?></code>
-										</label>
-									<?php endforeach; ?>
-								</fieldset>
-							</td>
-						</tr>
-					</table>
+								<div class="sdb-field">
+									<span class="sdb-field-label"><?php esc_html_e( 'Compression', 'wp-backup' ); ?></span>
+									<label class="sdb-checkbox-card">
+										<input type="checkbox" name="sdb_gzip" value="1" <?php checked( $gzip_enabled ); ?> <?php disabled( ! $gzip_enabled ); ?> />
+										<span>
+											<?php
+											if ( $gzip_enabled ) {
+												esc_html_e( 'Compress output using Gzip (.sql.gz)', 'wp-backup' );
+											} else {
+												esc_html_e( 'Gzip unavailable (PHP zlib extension is not enabled)', 'wp-backup' );
+											}
+											?>
+										</span>
+									</label>
+								</div>
 
-					<?php submit_button( __( 'Download Database Backup', 'wp-backup' ) ); ?>
-				</form>
+								<div class="sdb-field">
+									<span class="sdb-field-label"><?php esc_html_e( 'Tables to Export', 'wp-backup' ); ?></span>
+									<div class="sdb-table-toolbar">
+										<div class="sdb-toolbar-actions">
+											<button type="button" class="button button-secondary" id="sdb-select-all"><?php esc_html_e( 'Select All', 'wp-backup' ); ?></button>
+											<button type="button" class="button button-secondary" id="sdb-deselect-all"><?php esc_html_e( 'Deselect All', 'wp-backup' ); ?></button>
+										</div>
+										<span class="sdb-table-count" id="sdb-table-count"></span>
+									</div>
+									<fieldset class="sdb-table-list">
+										<?php if ( empty( $tables ) ) : ?>
+											<p class="sdb-empty-tables"><?php esc_html_e( 'No matching database tables found.', 'wp-backup' ); ?></p>
+										<?php else : ?>
+											<?php foreach ( $tables as $table ) : ?>
+												<label class="sdb-table-item">
+													<input type="checkbox" class="sdb-table-checkbox" name="sdb_tables[]" value="<?php echo esc_attr( $table ); ?>" checked="checked" />
+													<code><?php echo esc_html( $table ); ?></code>
+												</label>
+											<?php endforeach; ?>
+										<?php endif; ?>
+									</fieldset>
+								</div>
 
-				<hr />
+								<div class="sdb-actions">
+									<?php submit_button( __( 'Download Database Backup', 'wp-backup' ), 'primary', 'submit', false ); ?>
+								</div>
+							</form>
+						</div>
+					</section>
 
-				<h2><?php esc_html_e( 'Restore Backup', 'wp-backup' ); ?></h2>
-				<p><?php esc_html_e( 'Upload an .sql or .sql.gz backup file to restore tables into this WordPress database. Existing tables included in the backup will be dropped and replaced.', 'wp-backup' ); ?></p>
+					<section class="sdb-card">
+						<div class="sdb-card-header">
+							<h2><?php esc_html_e( 'Restore Backup', 'wp-backup' ); ?></h2>
+							<p><?php esc_html_e( 'Upload an .sql or .sql.gz file to replace matching tables.', 'wp-backup' ); ?></p>
+						</div>
+						<div class="sdb-card-body">
+							<form method="post" action="<?php echo esc_url( $action_url ); ?>" enctype="multipart/form-data" id="sdb-restore-form">
+								<input type="hidden" name="action" value="<?php echo esc_attr( self::RESTORE_ACTION ); ?>" />
+								<?php wp_nonce_field( self::RESTORE_ACTION, self::RESTORE_NONCE ); ?>
 
-				<form method="post" action="<?php echo esc_url( $action_url ); ?>" enctype="multipart/form-data" id="sdb-restore-form">
-					<input type="hidden" name="action" value="<?php echo esc_attr( self::RESTORE_ACTION ); ?>" />
-					<?php wp_nonce_field( self::RESTORE_ACTION, self::RESTORE_NONCE ); ?>
+								<div class="sdb-field">
+									<label class="sdb-field-label" for="sdb-backup-file"><?php esc_html_e( 'Backup File', 'wp-backup' ); ?></label>
+									<div class="sdb-upload-box">
+										<input type="file" id="sdb-backup-file" name="sdb_backup_file" accept="<?php echo esc_attr( $gunzip_ready ? '.sql,.gz,.sql.gz' : '.sql' ); ?>" required="required" />
+										<p class="description">
+											<?php
+											printf(
+												/* translators: %1$s: accepted extensions, %2$s: formatted maximum upload size */
+												esc_html__( 'Accepted formats: %1$s. Maximum upload size: %2$s.', 'wp-backup' ),
+												$gunzip_ready ? '.sql, .sql.gz' : '.sql',
+												esc_html( size_format( wp_max_upload_size() ) )
+											);
+											?>
+										</p>
+									</div>
+								</div>
 
-					<table class="form-table" role="presentation">
-						<tr>
-							<th scope="row"><label for="sdb-backup-file"><?php esc_html_e( 'Backup File', 'wp-backup' ); ?></label></th>
-							<td>
-								<input type="file" id="sdb-backup-file" name="sdb_backup_file" accept="<?php echo esc_attr( $gunzip_ready ? '.sql,.gz,.sql.gz' : '.sql' ); ?>" required="required" />
-								<p class="description">
-									<?php
-									printf(
-										/* translators: %s: formatted maximum upload size */
-										esc_html__( 'Accepted formats: %1$s. Maximum upload size: %2$s.', 'wp-backup' ),
-										$gunzip_ready ? '.sql, .sql.gz' : '.sql',
-										esc_html( size_format( wp_max_upload_size() ) )
-									);
-									?>
-								</p>
-							</td>
-						</tr>
-						<tr>
-							<th scope="row"><?php esc_html_e( 'Confirmation', 'wp-backup' ); ?></th>
-							<td>
-								<label>
-									<input type="checkbox" name="sdb_confirm_restore" value="1" required="required" />
-									<?php esc_html_e( 'I understand this will overwrite existing database tables and cannot be undone.', 'wp-backup' ); ?>
-								</label>
-							</td>
-						</tr>
-					</table>
+								<div class="sdb-danger-box">
+									<label>
+										<input type="checkbox" name="sdb_confirm_restore" value="1" required="required" />
+										<span><?php esc_html_e( 'I understand this will drop and overwrite matching database tables and cannot be undone.', 'wp-backup' ); ?></span>
+									</label>
+								</div>
 
-					<?php submit_button( __( 'Restore Database Backup', 'wp-backup' ), 'secondary', 'sdb_restore_submit' ); ?>
-				</form>
+								<div class="sdb-actions">
+									<?php submit_button( __( 'Restore Database Backup', 'wp-backup' ), 'secondary sdb-button-danger', 'sdb_restore_submit', false ); ?>
+								</div>
+							</form>
+						</div>
+					</section>
+				</div>
 			</div>
 
 			<script>
 				(function () {
 					const checkboxes = document.querySelectorAll('.sdb-table-checkbox');
+					const countEl = document.getElementById('sdb-table-count');
+					const updateCount = function () {
+						if (!countEl) {
+							return;
+						}
+						let selected = 0;
+						checkboxes.forEach(function (cb) {
+							if (cb.checked) {
+								selected++;
+							}
+						});
+						countEl.textContent = selected + ' / ' + checkboxes.length + ' <?php echo esc_js( __( 'selected', 'wp-backup' ) ); ?>';
+					};
+
+					updateCount();
+					checkboxes.forEach(function (cb) {
+						cb.addEventListener('change', updateCount);
+					});
 					document.getElementById('sdb-select-all').addEventListener('click', function () {
 						checkboxes.forEach(function (cb) { cb.checked = true; });
+						updateCount();
 					});
 					document.getElementById('sdb-deselect-all').addEventListener('click', function () {
 						checkboxes.forEach(function (cb) { cb.checked = false; });
+						updateCount();
 					});
 					document.getElementById('sdb-restore-form').addEventListener('submit', function (event) {
 						if (!window.confirm('<?php echo esc_js( __( 'Are you sure you want to restore this backup? Matching database tables will be overwritten.', 'wp-backup' ) ); ?>')) {

@@ -1,0 +1,218 @@
+.sdb-wrap {
+	max-width: 1120px;
+}
+
+.sdb-header {
+	margin: 12px 0 20px;
+}
+
+.sdb-header h1 {
+	margin-bottom: 6px;
+}
+
+.sdb-subtitle {
+	margin: 0;
+	color: #50575e;
+	font-size: 14px;
+}
+
+.sdb-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+	gap: 20px;
+	align-items: start;
+	margin-top: 16px;
+}
+
+@media (max-width: 960px) {
+	.sdb-grid {
+		grid-template-columns: 1fr;
+	}
+}
+
+.sdb-card {
+	background: #ffffff;
+	border: 1px solid #c3c4c7;
+	border-radius: 6px;
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+	overflow: hidden;
+}
+
+.sdb-card-header {
+	padding: 16px 20px;
+	border-bottom: 1px solid #dcdcde;
+	background: #f6f7f7;
+}
+
+.sdb-card-header h2 {
+	margin: 0 0 4px;
+	font-size: 16px;
+	line-height: 1.4;
+	color: #1d2327;
+}
+
+.sdb-card-header p {
+	margin: 0;
+	color: #50575e;
+	font-size: 13px;
+}
+
+.sdb-card-body {
+	padding: 20px;
+}
+
+.sdb-field {
+	margin-bottom: 20px;
+}
+
+.sdb-field-label {
+	display: block;
+	margin-bottom: 8px;
+	font-weight: 600;
+	color: #1d2327;
+}
+
+.sdb-checkbox-card {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 12px;
+	border: 1px solid #dcdcde;
+	border-radius: 4px;
+	background: #f6f7f7;
+	cursor: pointer;
+}
+
+.sdb-checkbox-card input[type="checkbox"] {
+	margin: 0;
+}
+
+.sdb-table-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+
+.sdb-toolbar-actions {
+	display: flex;
+	gap: 6px;
+}
+
+.sdb-table-count {
+	font-size: 12px;
+	color: #50575e;
+	font-weight: 500;
+}
+
+.sdb-table-list {
+	max-height: 280px;
+	overflow-y: auto;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+	background: #ffffff;
+	margin: 0;
+	padding: 6px;
+}
+
+.sdb-table-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: 3px;
+	cursor: pointer;
+	transition: background-color 0.12s ease;
+}
+
+.sdb-table-item:hover {
+	background: #f0f6fc;
+}
+
+.sdb-table-item input[type="checkbox"] {
+	margin: 0;
+}
+
+.sdb-table-item code {
+	background: transparent;
+	padding: 0;
+	font-size: 12.5px;
+	color: #1d2327;
+	word-break: break-all;
+}
+
+.sdb-empty-tables {
+	margin: 0;
+	padding: 12px;
+	color: #50575e;
+}
+
+.sdb-upload-box {
+	padding: 16px;
+	border: 1.5px dashed #8c8f94;
+	border-radius: 4px;
+	background: #f6f7f7;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.sdb-upload-box:hover,
+.sdb-upload-box:focus-within {
+	border-color: #2271b1;
+	background: #f0f6fc;
+}
+
+.sdb-upload-box input[type="file"] {
+	width: 100%;
+	max-width: 100%;
+}
+
+.sdb-upload-box .description {
+	margin: 8px 0 0;
+	font-size: 12.5px;
+	color: #50575e;
+}
+
+.sdb-danger-box {
+	padding: 12px 14px;
+	border: 1px solid #e5b8b8;
+	border-left: 4px solid #d63638;
+	border-radius: 4px;
+	background: #fcf0f1;
+	margin-bottom: 20px;
+}
+
+.sdb-danger-box label {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	color: #1d2327;
+	cursor: pointer;
+}
+
+.sdb-danger-box input[type="checkbox"] {
+	margin-top: 2px;
+}
+
+.sdb-actions {
+	padding-top: 4px;
+}
+
+.sdb-actions .submit {
+	margin: 0;
+	padding: 0;
+}
+
+.sdb-button-danger.button {
+	color: #b32d2e;
+	border-color: #b32d2e;
+	background: #ffffff;
+}
+
+.sdb-button-danger.button:hover,
+.sdb-button-danger.button:focus {
+	color: #ffffff;
+	background: #b32d2e;
+	border-color: #9e2324;
+}
