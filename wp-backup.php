@@ -1,14 +1,15 @@
 <?php
 /**
- * Plugin Name: Wp Backup
+ * Plugin Name: WP Backup
  * Description: Export selected or all WordPress database tables as an SQL or Gzipped SQL file.
  * Version: 1.0.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
- * Author: Your Name
+ * Author: MrEgyptian
+ * Author URI: https://t.me/mrahmed
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
- * Text Domain: simple-db-backup
+ * Text Domain: wp-backup
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -19,9 +20,10 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 
 	class Simple_DB_Backup_Plugin {
 
-		private const ACTION     = 'sdb_export_database';
-		private const NONCE_NAME = 'sdb_backup_nonce';
-		private const CHUNK_SIZE = 500;
+		private const ACTION           = 'sdb_export_database';
+		private const NONCE_NAME       = 'sdb_backup_nonce';
+		private const CHUNK_SIZE       = 500;
+		private const MAX_INSERT_BYTES = 524288; // 512 KiB per INSERT statement.
 
 		public function __construct() {
 			add_action( 'admin_menu', array( $this, 'register_menu' ) );
@@ -29,12 +31,30 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		}
 
 		/**
+		 * Check whether streaming Gzip compression is available.
+		 */
+		private function is_gzip_supported(): bool {
+			return function_exists( 'deflate_init' )
+				&& function_exists( 'deflate_add' )
+				&& defined( 'ZLIB_ENCODING_GZIP' )
+				&& defined( 'ZLIB_NO_FLUSH' )
+				&& defined( 'ZLIB_FINISH' );
+		}
+
+		/**
+		 * Escape a MySQL identifier (table or column name) with backticks.
+		 */
+		private function escape_identifier( string $identifier ): string {
+			return '`' . str_replace( '`', '``', $identifier ) . '`';
+		}
+
+		/**
 		 * Register submenu page under Tools.
 		 */
 		public function register_menu(): void {
 			add_management_page(
-				__( 'Database Backup', 'simple-db-backup' ),
-				__( 'DB Backup', 'simple-db-backup' ),
+				__( 'Database Backup', 'wp-backup' ),
+				__( 'DB Backup', 'wp-backup' ),
 				'manage_options',
 				'simple-db-backup',
 				array( $this, 'render_admin_page' )
@@ -67,16 +87,20 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		 */
 		public function render_admin_page(): void {
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_die( esc_html__( 'You do not have sufficient permissions to access this page.', 'simple-db-backup' ) );
+				wp_die(
+					esc_html__( 'You do not have sufficient permissions to access this page.', 'wp-backup' ),
+					'',
+					array( 'response' => 403 )
+				);
 			}
 
-			$tables        = $this->get_database_tables();
-			$gzip_enabled  = function_exists( 'gzopen' );
-			$action_url    = admin_url( 'admin-post.php' );
+			$tables       = $this->get_database_tables();
+			$gzip_enabled = $this->is_gzip_supported();
+			$action_url   = admin_url( 'admin-post.php' );
 			?>
 			<div class="wrap">
-				<h1><?php esc_html_e( 'Simple Database Backup', 'simple-db-backup' ); ?></h1>
-				<p><?php esc_html_e( 'Select the tables you want to export and download a backup directly to your computer.', 'simple-db-backup' ); ?></p>
+				<h1><?php esc_html_e( 'WP Backup', 'wp-backup' ); ?></h1>
+				<p><?php esc_html_e( 'Select the tables you want to export and download a backup directly to your computer.', 'wp-backup' ); ?></p>
 
 				<form method="post" action="<?php echo esc_url( $action_url ); ?>">
 					<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION ); ?>" />
@@ -84,26 +108,26 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 
 					<table class="form-table" role="presentation">
 						<tr>
-							<th scope="row"><?php esc_html_e( 'Compression', 'simple-db-backup' ); ?></th>
+							<th scope="row"><?php esc_html_e( 'Compression', 'wp-backup' ); ?></th>
 							<td>
 								<label>
 									<input type="checkbox" name="sdb_gzip" value="1" <?php checked( $gzip_enabled ); ?> <?php disabled( ! $gzip_enabled ); ?> />
 									<?php
 									if ( $gzip_enabled ) {
-										esc_html_e( 'Compress output using Gzip (.sql.gz)', 'simple-db-backup' );
+										esc_html_e( 'Compress output using Gzip (.sql.gz)', 'wp-backup' );
 									} else {
-										esc_html_e( 'Gzip unavailable (PHP zlib extension is not enabled)', 'simple-db-backup' );
+										esc_html_e( 'Gzip unavailable (PHP zlib extension is not enabled)', 'wp-backup' );
 									}
 									?>
 								</label>
 							</td>
 						</tr>
 						<tr>
-							<th scope="row"><?php esc_html_e( 'Tables to Export', 'simple-db-backup' ); ?></th>
+							<th scope="row"><?php esc_html_e( 'Tables to Export', 'wp-backup' ); ?></th>
 							<td>
 								<p style="margin-bottom: 8px;">
-									<button type="button" class="button button-secondary" id="sdb-select-all"><?php esc_html_e( 'Select All', 'simple-db-backup' ); ?></button>
-									<button type="button" class="button button-secondary" id="sdb-deselect-all"><?php esc_html_e( 'Deselect All', 'simple-db-backup' ); ?></button>
+									<button type="button" class="button button-secondary" id="sdb-select-all"><?php esc_html_e( 'Select All', 'wp-backup' ); ?></button>
+									<button type="button" class="button button-secondary" id="sdb-deselect-all"><?php esc_html_e( 'Deselect All', 'wp-backup' ); ?></button>
 								</p>
 								<fieldset style="max-height: 260px; overflow-y: auto; border: 1px solid #ccd0d4; padding: 10px; background: #fff; max-width: 480px;">
 									<?php foreach ( $tables as $table ) : ?>
@@ -117,7 +141,7 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 						</tr>
 					</table>
 
-					<?php submit_button( __( 'Download Database Backup', 'simple-db-backup' ) ); ?>
+					<?php submit_button( __( 'Download Database Backup', 'wp-backup' ) ); ?>
 				</form>
 			</div>
 
@@ -139,36 +163,66 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		 * Handle form submission and stream the SQL dump to the browser.
 		 */
 		public function handle_export(): void {
+			global $wpdb;
+
 			if ( ! current_user_can( 'manage_options' ) ) {
-				wp_die( esc_html__( 'Unauthorized request.', 'simple-db-backup' ), 403 );
+				wp_die(
+					esc_html__( 'Unauthorized request.', 'wp-backup' ),
+					'',
+					array( 'response' => 403 )
+				);
 			}
 
 			check_admin_referer( self::ACTION, self::NONCE_NAME );
 
-			$valid_tables     = $this->get_database_tables();
-			$requested_tables = isset( $_POST['sdb_tables'] ) && is_array( $_POST['sdb_tables'] )
-				? array_map( 'sanitize_text_field', wp_unslash( $_POST['sdb_tables'] ) )
+			$valid_tables = $this->get_database_tables();
+			$raw_tables   = isset( $_POST['sdb_tables'] ) && is_array( $_POST['sdb_tables'] )
+				? wp_unslash( $_POST['sdb_tables'] ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 				: array();
+			$requested_tables = array_filter( $raw_tables, 'is_string' );
 
 			// Whitelist strictly against actual database tables to prevent SQL injection.
 			$tables_to_export = array_values( array_intersect( $valid_tables, $requested_tables ) );
 
 			if ( empty( $tables_to_export ) ) {
-				wp_die( esc_html__( 'Please select at least one valid database table to back up.', 'simple-db-backup' ) );
+				wp_die( esc_html__( 'Please select at least one valid database table to back up.', 'wp-backup' ) );
 			}
 
-			$use_gzip = ! empty( $_POST['sdb_gzip'] ) && function_exists( 'gzopen' );
+			$use_gzip = ! empty( $_POST['sdb_gzip'] ) && $this->is_gzip_supported();
 
 			if ( function_exists( 'set_time_limit' ) ) {
 				@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			}
 
-			// Clear any active output buffers so the download stream stays clean.
-			while ( ob_get_level() > 0 ) {
-				ob_end_clean();
+			// Disable transparent zlib compression so raw .sql.gz output is not double-compressed.
+			if ( function_exists( 'ini_set' ) ) {
+				@ini_set( 'zlib.output_compression', 'Off' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.PHP.IniSet.Risky
 			}
 
-			$site_slug = sanitize_title( get_bloginfo( 'name' ) );
+			// Clear any removable output buffers so the download stream stays clean.
+			while ( ob_get_level() > 0 && @ob_end_clean() ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				// Deliberately empty; ob_end_clean() removes one buffer per iteration.
+			}
+
+			if ( headers_sent() ) {
+				wp_die( esc_html__( 'Cannot start download because output has already been sent.', 'wp-backup' ) );
+			}
+
+			$stream = fopen( 'php://output', 'wb' );
+			if ( false === $stream ) {
+				wp_die( esc_html__( 'Failed to open output stream.', 'wp-backup' ) );
+			}
+
+			$deflate_ctx = null;
+			if ( $use_gzip ) {
+				$deflate_ctx = deflate_init( ZLIB_ENCODING_GZIP, array( 'level' => 9 ) );
+				if ( false === $deflate_ctx ) {
+					fclose( $stream );
+					wp_die( esc_html__( 'Failed to initialize Gzip compression.', 'wp-backup' ) );
+				}
+			}
+
+			$site_slug = sanitize_file_name( sanitize_title( get_bloginfo( 'name' ) ) );
 			$timestamp = gmdate( 'Y-m-d_H-i-s' );
 			$extension = $use_gzip ? 'sql.gz' : 'sql';
 			$filename  = sprintf( '%s-db-backup-%s.%s', $site_slug ? $site_slug : 'wordpress', $timestamp, $extension );
@@ -178,14 +232,18 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 			header( 'Content-Type: ' . ( $use_gzip ? 'application/gzip' : 'application/sql; charset=utf-8' ) );
 			header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
 
-			$stream = $use_gzip ? gzopen( 'php://output', 'wb9' ) : fopen( 'php://output', 'wb' );
-			if ( ! $stream ) {
-				wp_die( esc_html__( 'Failed to open output stream.', 'simple-db-backup' ) );
-			}
+			// Prevent wpdb from printing SQL error HTML directly into the download stream.
+			$wpdb->hide_errors();
 
-			$write = static function ( string $data ) use ( $stream, $use_gzip ): void {
+			$write = static function ( string $data ) use ( $stream, $use_gzip, $deflate_ctx ): void {
+				if ( '' === $data ) {
+					return;
+				}
 				if ( $use_gzip ) {
-					gzwrite( $stream, $data );
+					$compressed = deflate_add( $deflate_ctx, $data, ZLIB_NO_FLUSH );
+					if ( false !== $compressed && '' !== $compressed ) {
+						fwrite( $stream, $compressed );
+					}
 				} else {
 					fwrite( $stream, $data );
 				}
@@ -194,12 +252,142 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 			$this->stream_sql_dump( $tables_to_export, $write );
 
 			if ( $use_gzip ) {
-				gzclose( $stream );
-			} else {
-				fclose( $stream );
+				$tail = deflate_add( $deflate_ctx, '', ZLIB_FINISH );
+				if ( false !== $tail && '' !== $tail ) {
+					fwrite( $stream, $tail );
+				}
 			}
 
+			fclose( $stream );
 			exit;
+		}
+
+		/**
+		 * Inspect table columns and primary/unique index for deterministic ordering
+		 * and safe value serialization.
+		 *
+		 * @return array{
+		 *     columns: array<string, string>,
+		 *     order_by_sql: string
+		 * }|null Null if metadata could not be queried.
+		 */
+		private function get_table_metadata( string $escaped_table ): ?array {
+			global $wpdb;
+
+			$wpdb->last_error = '';
+			$columns_info     = $wpdb->get_results( "SHOW FULL COLUMNS FROM {$escaped_table}", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			if ( '' !== $wpdb->last_error || ! is_array( $columns_info ) ) {
+				return null;
+			}
+
+			$export_columns = array();
+			$non_null_cols  = array();
+			foreach ( $columns_info as $col ) {
+				$field = (string) ( $col['Field'] ?? '' );
+				if ( '' === $field ) {
+					continue;
+				}
+				if ( 'NO' === ( $col['Null'] ?? '' ) ) {
+					$non_null_cols[ $field ] = true;
+				}
+				// Generated columns cannot be supplied in INSERT statements.
+				if ( false !== stripos( (string) ( $col['Extra'] ?? '' ), 'GENERATED' ) ) {
+					continue;
+				}
+				$export_columns[ $field ] = (string) ( $col['Type'] ?? '' );
+			}
+
+			$wpdb->last_error = '';
+			$index_rows       = $wpdb->get_results( "SHOW INDEX FROM {$escaped_table}", ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			if ( '' !== $wpdb->last_error ) {
+				return null;
+			}
+
+			$indexes = array();
+			if ( is_array( $index_rows ) ) {
+				foreach ( $index_rows as $idx ) {
+					$key_name   = (string) ( $idx['Key_name'] ?? '' );
+					$col_name   = (string) ( $idx['Column_name'] ?? '' );
+					$seq        = (int) ( $idx['Seq_in_index'] ?? 0 );
+					$non_unique = (int) ( $idx['Non_unique'] ?? 1 );
+					if ( '' === $key_name || '' === $col_name ) {
+						continue;
+					}
+					if ( ! isset( $indexes[ $key_name ] ) ) {
+						$indexes[ $key_name ] = array(
+							'non_unique' => $non_unique,
+							'cols'       => array(),
+						);
+					}
+					$indexes[ $key_name ]['cols'][ $seq ] = $col_name;
+				}
+			}
+
+			$order_cols = array();
+			if ( isset( $indexes['PRIMARY'] ) ) {
+				ksort( $indexes['PRIMARY']['cols'] );
+				$order_cols = array_values( $indexes['PRIMARY']['cols'] );
+			} else {
+				foreach ( $indexes as $idx ) {
+					if ( 0 !== $idx['non_unique'] || empty( $idx['cols'] ) ) {
+						continue;
+					}
+					ksort( $idx['cols'] );
+					$all_not_null = true;
+					foreach ( $idx['cols'] as $col_name ) {
+						if ( ! isset( $non_null_cols[ $col_name ] ) ) {
+							$all_not_null = false;
+							break;
+						}
+					}
+					if ( $all_not_null ) {
+						$order_cols = array_values( $idx['cols'] );
+						break;
+					}
+				}
+			}
+
+			$order_by_sql = '';
+			if ( ! empty( $order_cols ) ) {
+				$escaped_order = array_map(
+					function ( string $col ): string {
+						return $this->escape_identifier( $col ) . ' ASC';
+					},
+					$order_cols
+				);
+				$order_by_sql = ' ORDER BY ' . implode( ', ', $escaped_order );
+			}
+
+			return array(
+				'columns'      => $export_columns,
+				'order_by_sql' => $order_by_sql,
+			);
+		}
+
+		/**
+		 * Format a single column value as a SQL literal.
+		 *
+		 * @param mixed  $value       Column value from wpdb.
+		 * @param string $column_type MySQL column type definition.
+		 */
+		private function format_sql_value( $value, string $column_type ): string {
+			global $wpdb;
+
+			if ( null === $value ) {
+				return 'NULL';
+			}
+
+			$str = (string) $value;
+
+			if ( preg_match( '/^bit(?:\(\d+\))?$/i', $column_type ) ) {
+				return '' === $str ? '0x00' : '0x' . bin2hex( $str );
+			}
+
+			if ( preg_match( '/^(?:tinyblob|blob|mediumblob|longblob|binary|varbinary)\b/i', $column_type ) ) {
+				return '' === $str ? "''" : '0x' . bin2hex( $str );
+			}
+
+			return "'" . $wpdb->_real_escape( $str ) . "'";
 		}
 
 		/**
@@ -211,21 +399,36 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 		private function stream_sql_dump( array $tables, callable $write ): void {
 			global $wpdb;
 
-			$header  = "-- WordPress Database Backup\n";
+			$charset = ! empty( $wpdb->charset ) && preg_match( '/^[a-z0-9_]+$/i', $wpdb->charset )
+				? $wpdb->charset
+				: 'utf8mb4';
+
+			$header  = "-- WP Backup Database Dump\n";
 			$header .= '-- Generated: ' . gmdate( 'Y-m-d H:i:s' ) . " UTC\n";
 			$header .= '-- Database: ' . DB_NAME . "\n\n";
-			$header .= "SET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\n";
+			$header .= "SET NAMES {$charset};\n";
 			$header .= "SET time_zone = \"+00:00\";\n";
-			$header .= "SET FOREIGN_KEY_CHECKS = 0;\n\n";
+			$header .= "SET @OLD_FOREIGN_KEY_CHECKS = @@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS = 0;\n";
+			$header .= "SET @OLD_SQL_MODE = @@SQL_MODE, SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\n\n";
 			$write( $header );
 
 			foreach ( $tables as $table ) {
-				$escaped_table = '`' . str_replace( '`', '``', $table ) . '`';
+				$escaped_table = $this->escape_identifier( $table );
 
 				// Export table structure.
-				$create_row = $wpdb->get_row( "SHOW CREATE TABLE {$escaped_table}", ARRAY_N ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				if ( empty( $create_row[1] ) ) {
-					continue;
+				$wpdb->last_error = '';
+				$create_row       = $wpdb->get_row( "SHOW CREATE TABLE {$escaped_table}", ARRAY_N ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				if ( '' !== $wpdb->last_error || empty( $create_row[1] ) ) {
+					$error_msg = str_replace( array( "\r", "\n" ), ' ', $wpdb->last_error );
+					$write( "-- ERROR: Failed to inspect table {$escaped_table}: {$error_msg}\n" );
+					return;
+				}
+
+				$metadata = $this->get_table_metadata( $escaped_table );
+				if ( null === $metadata ) {
+					$error_msg = str_replace( array( "\r", "\n" ), ' ', $wpdb->last_error );
+					$write( "-- ERROR: Failed to inspect columns for table {$escaped_table}: {$error_msg}\n" );
+					return;
 				}
 
 				$write( "-- --------------------------------------------------------\n" );
@@ -234,51 +437,66 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 				$write( "DROP TABLE IF EXISTS {$escaped_table};\n" );
 				$write( $create_row[1] . ";\n\n" );
 
-				// Export table rows in chunks.
+				$export_columns = $metadata['columns'];
+				if ( empty( $export_columns ) ) {
+					continue;
+				}
+
+				$column_names       = array_keys( $export_columns );
+				$escaped_col_list   = array_map( array( $this, 'escape_identifier' ), $column_names );
+				$column_list_sql    = implode( ', ', $escaped_col_list );
+				$insert_prefix      = "INSERT INTO {$escaped_table} ({$column_list_sql}) VALUES\n";
+				$insert_prefix_len  = strlen( $insert_prefix );
+				$order_by_sql       = $metadata['order_by_sql'];
+
+				// Export table rows in chunks, splitting INSERT statements to stay under max_allowed_packet.
 				$offset = 0;
 				while ( true ) {
-					$rows = $wpdb->get_results(
-						$wpdb->prepare(
-							"SELECT * FROM {$escaped_table} LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-							self::CHUNK_SIZE,
-							$offset
-						),
-						ARRAY_A
+					$select_sql = sprintf(
+						'SELECT %s FROM %s%s LIMIT %d OFFSET %d',
+						$column_list_sql,
+						$escaped_table,
+						$order_by_sql,
+						self::CHUNK_SIZE,
+						$offset
 					);
+
+					$wpdb->last_error = '';
+					$rows             = $wpdb->get_results( $select_sql, ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+					if ( '' !== $wpdb->last_error || ! is_array( $rows ) ) {
+						$error_msg = str_replace( array( "\r", "\n" ), ' ', $wpdb->last_error );
+						$write( "\n-- ERROR: Failed to export rows from {$escaped_table}: {$error_msg}\n" );
+						return;
+					}
 
 					if ( empty( $rows ) ) {
 						break;
 					}
 
-					$columns     = array_keys( $rows[0] );
-					$column_list = implode(
-						', ',
-						array_map(
-							static function ( $col ) {
-								return '`' . str_replace( '`', '``', (string) $col ) . '`';
-							},
-							$columns
-						)
-					);
+					$value_sets  = array();
+					$batch_bytes = $insert_prefix_len;
 
-					$value_sets = array();
 					foreach ( $rows as $row ) {
 						$values = array();
-						foreach ( $row as $value ) {
-							if ( null === $value ) {
-								$values[] = 'NULL';
-							} else {
-								$values[] = "'" . $wpdb->_real_escape( (string) $value ) . "'";
-							}
+						foreach ( $export_columns as $col_name => $col_type ) {
+							$values[] = $this->format_sql_value( $row[ $col_name ] ?? null, $col_type );
 						}
-						$value_sets[] = '(' . implode( ', ', $values ) . ')';
+						$tuple     = '(' . implode( ', ', $values ) . ')';
+						$tuple_len = strlen( $tuple ) + 2; // Account for ",\n".
+
+						if ( ! empty( $value_sets ) && ( $batch_bytes + $tuple_len ) > self::MAX_INSERT_BYTES ) {
+							$write( $insert_prefix . implode( ",\n", $value_sets ) . ";\n\n" );
+							$value_sets  = array();
+							$batch_bytes = $insert_prefix_len;
+						}
+
+						$value_sets[] = $tuple;
+						$batch_bytes += $tuple_len;
 					}
 
-					$write(
-						"INSERT INTO {$escaped_table} ({$column_list}) VALUES\n"
-						. implode( ",\n", $value_sets )
-						. ";\n\n"
-					);
+					if ( ! empty( $value_sets ) ) {
+						$write( $insert_prefix . implode( ",\n", $value_sets ) . ";\n\n" );
+					}
 
 					if ( count( $rows ) < self::CHUNK_SIZE ) {
 						break;
@@ -288,7 +506,9 @@ if ( ! class_exists( 'Simple_DB_Backup_Plugin' ) ) {
 				}
 			}
 
-			$write( "SET FOREIGN_KEY_CHECKS = 1;\n" );
+			$footer  = "SET SQL_MODE = @OLD_SQL_MODE;\n";
+			$footer .= "SET FOREIGN_KEY_CHECKS = @OLD_FOREIGN_KEY_CHECKS;\n";
+			$write( $footer );
 		}
 	}
 
